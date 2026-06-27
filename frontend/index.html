@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<!-- frontend/index.html — Vue3 CDN 单页聊天界面，零 npm 打包 -->
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI Chatbot MVP</title>
+  <script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #f5f5f5; }
+    #app { max-width: 720px; margin: 0 auto; padding: 16px; }
+    h1 { font-size: 20px; margin-bottom: 8px; }
+    .meta { font-size: 12px; color: #666; margin-bottom: 16px; }
+    .mock-badge {
+      display: inline-block; padding: 2px 8px; border-radius: 4px;
+      background: #e6f4ff; color: #1677ff; font-weight: 500;
+    }
+    .llm-badge {
+      display: inline-block; padding: 2px 8px; border-radius: 4px;
+      background: #f6ffed; color: #389e0d; font-weight: 500;
+    }
+    .mode-hint {
+      display: block; margin-top: 6px; font-size: 12px; color: #cf1322;
+    }
+    .chat-box {
+      background: #fff; border: 1px solid #ddd; border-radius: 8px;
+      height: 480px; overflow-y: auto; padding: 12px; margin-bottom: 12px;
+    }
+    .msg { margin-bottom: 12px; line-height: 1.5; }
+    .msg.user { text-align: right; }
+    .msg.user .bubble {
+      background: #1677ff; color: #fff; display: inline-block;
+      padding: 8px 12px; border-radius: 12px 12px 0 12px; max-width: 80%; text-align: left;
+    }
+    .msg.assistant .bubble {
+      background: #f0f0f0; display: inline-block;
+      padding: 8px 12px; border-radius: 12px 12px 12px 0; max-width: 80%;
+    }
+    .msg .tool-tag { font-size: 11px; color: #1677ff; margin-top: 4px; }
+    .input-area { display: flex; gap: 8px; }
+    .input-area input {
+      flex: 1; padding: 10px 12px; border: 1px solid #ddd; border-radius: 6px; font-size: 14px;
+    }
+    .input-area button {
+      padding: 10px 20px; background: #1677ff; color: #fff; border: none;
+      border-radius: 6px; cursor: pointer;
+    }
+    .input-area button:disabled { background: #aaa; cursor: not-allowed; }
+    .error { color: #cf1322; font-size: 13px; margin-top: 8px; }
+    .examples { margin-top: 12px; font-size: 13px; color: #666; }
+    .examples span { cursor: pointer; color: #1677ff; margin-right: 12px; }
+    .examples span:hover { text-decoration: underline; }
+    .loading-bubble { color: #888; }
+    .dots { display: inline-block; animation: blink 1s infinite; }
+    @keyframes blink { 0%, 100% { opacity: 0.3; } 50% { opacity: 1; } }
+  </style>
+</head>
+<body>
+  <div id="app">
+    <h1>AI Chatbot MVP</h1>
+    <div class="meta">
+      会话 ID: {{ sessionId || '（首轮对话后生成）' }} |
+      模式:
+      <span :class="mockMode ? 'mock-badge' : 'llm-badge'">
+        {{ mockMode ? 'Mock 模式' : '真实 LLM' }}
+      </span>
+      <span v-if="modeHint" class="mode-hint">{{ modeHint }}</span>
+    </div>
+
+    <div class="chat-box" ref="chatBox">
+      <div v-for="(msg, i) in messages" :key="i" :class="['msg', msg.role]">
+        <div class="bubble">
+          {{ msg.content }}
+          <div v-if="msg.toolUsed" class="tool-tag">🔧 自动调用工具: {{ msg.toolUsed }}</div>
+        </div>
+      </div>
+      <div v-if="loading" class="msg assistant">
+        <div class="bubble loading-bubble">回复中<span class="dots">...</span></div>
+      </div>
+    </div>
+
+    <div class="input-area">
+      <input
+        v-model="input"
+        placeholder="输入消息，如：现在几点 / 计算 123+456"
+        @keyup.enter="send"
+        :disabled="loading"
+      />
+      <button @click="send" :disabled="loading || !input.trim()">发送</button>
+    </div>
+    <div v-if="error" class="error">{{ error }}</div>
+
+    <div class="examples">
+      试试：
+      <span @click="fill('你好')">你好</span>
+      <span @click="fill('现在几点')">现在几点</span>
+      <span @click="fill('123+456')">123+456</span>
+      <span @click="fill('再乘以2')">再乘以2</span>
+    </div>
+  </div>
+
+  <script>
+    const { createApp, ref, onMounted, nextTick } = Vue;
+
+    createApp({
+      setup() {
+        const messages = ref([]);
+        const input = ref('');
+        const sessionId = ref('');
+        const loading = ref(false);
+        const error = ref('');
+        const mockMode = ref(true);
+        const modeHint = ref('');
+        const chatBox = ref(null);
+
+        const scrollToBottom = async () => {
+          await nextTick();
+          if (chatBox.value) {
+            chatBox.value.scrollTop = chatBox.value.scrollHeight;
+          }
+        };
+
+        const checkHealth = async () => {
+          try {
+            const res = await fetch('/api/health');
+            const data = await res.json();
+            mockMode.value = data.mock_mode;
+            if (data.llm_reason === 'invalid_api_key') {
+              modeHint.value = 'MOCK_MODE=false 但未配置有效 LLM_API_KEY，请在 .env 填写真实 Key 后重启';
+            } else if (data.llm_reason === 'mock_mode_true') {
+              modeHint.value = '当前为 Mock 模式。如需大模型，请设置 MOCK_MODE=false 并配置 LLM_API_KEY';
+            } else {
+              modeHint.value = '';
+            }
+          } catch (e) {
+            console.warn('健康检查失败', e);
+          }
+        };
+
+        const send = async () => {
+          const text = input.value.trim();
+          if (!text || loading.value) return;
+
+          error.value = '';
+          messages.value.push({ role: 'user', content: text });
+          input.value = '';
+          loading.value = true;
+          await scrollToBottom();
+
+          try {
+            const res = await fetch('/api/chat', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                message: text,
+                session_id: sessionId.value || null,
+              }),
+            });
+
+            const data = await res.json();
+            if (!res.ok) {
+              const msg = data.detail || '请求失败';
+              throw new Error(typeof msg === 'string' ? msg : JSON.stringify(msg));
+            }
+
+            sessionId.value = data.session_id;
+            messages.value.push({
+              role: 'assistant',
+              content: data.reply,
+              toolUsed: data.tool_used,
+            });
+          } catch (e) {
+            const msg = e.message || '发送失败，请重试';
+            error.value = msg;
+            messages.value.pop();
+          } finally {
+            loading.value = false;
+            await scrollToBottom();
+          }
+        };
+
+        const fill = (text) => {
+          input.value = text;
+        };
+
+        onMounted(() => {
+          checkHealth();
+        });
+
+        return {
+          messages, input, sessionId, loading, error, mockMode, modeHint,
+          chatBox, send, fill,
+        };
+      },
+    }).mount('#app');
+  </script>
+</body>
+</html>

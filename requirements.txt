@@ -1,0 +1,6 @@
+fastapi
+uvicorn[standard]
+pydantic>=2.11
+pydantic-settings
+httpx
+python-dotenv
